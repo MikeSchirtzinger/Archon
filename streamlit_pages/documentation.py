@@ -21,8 +21,52 @@ def documentation_tab(supabase_client):
         create_new_tab_button("Go to Environment Section", "Environment", key="goto_env_from_docs")
         return
     
-    # Get all registered sources
-    all_sources = registry.get_all_sources()
+    # Get all registered sources from the registry
+    registered_sources = registry.get_all_sources()
+    
+    # Query the database for all distinct sources
+    try:
+        # Use the SQL function to get distinct sources from the database
+        query_result = supabase_client.rpc('get_distinct_sources').execute()
+        
+        # If the function doesn't exist or fails, fall back to a manual query
+        if hasattr(query_result, 'error') and query_result.error:
+            st.warning(f"Failed to query distinct sources using RPC: {query_result.error}. Falling back to manual query.")
+            
+            # Manual query to extract sources from metadata
+            query_result = supabase_client.table('site_pages').select('metadata').execute()
+            
+            # Extract source IDs from metadata
+            db_source_ids = set()
+            if hasattr(query_result, 'data'):
+                for row in query_result.data:
+                    if 'metadata' in row and 'source' in row['metadata']:
+                        db_source_ids.add(row['metadata']['source'])
+        else:
+            # Extract source IDs from the RPC result
+            db_source_ids = set(item['source'] for item in query_result.data if item.get('source'))
+            
+        # Merge database sources with registered sources
+        all_sources = list(registered_sources)
+        
+        # Look for sources in the database that aren't in the registry
+        for source_id in db_source_ids:
+            if not any(s.id == source_id for s in registered_sources):
+                # Create a placeholder source for database sources not in the registry
+                placeholder_source = DocumentationSource(
+                    id=source_id,
+                    name=f"{source_id.replace('_', ' ').title()}",
+                    description=f"Documentation source from database with ID: {source_id}",
+                    url_fetcher=lambda: [],
+                    sitemap_url=None
+                )
+                all_sources.append(placeholder_source)
+                
+        st.info(f"Found {len(all_sources)} documentation sources ({len(db_source_ids)} in database, {len(registered_sources)} registered).")
+    except Exception as e:
+        st.error(f"Error querying database for sources: {str(e)}")
+        all_sources = registered_sources
+        st.warning("Falling back to registered sources only.")
     
     # Create tabs dynamically for all sources + an "Add Source" tab
     source_tabs = st.tabs([source.name for source in all_sources] + ["Add Source"])

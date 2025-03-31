@@ -4,6 +4,7 @@ import os
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from utils.utils import get_env_var
+from utils.setup_db_functions import setup_db_functions
 
 @st.cache_data
 def load_sql_template():
@@ -65,6 +66,58 @@ def database_tab(supabase):
     if not supabase:
         st.error("Supabase is not configured. Please set your Supabase URL and Service Key in the Environment tab.")
         return
+    
+    # Database Functions Setup
+    st.subheader("Database Helper Functions")
+    
+    # Add information about the database functions
+    with st.expander("About Helper Functions", expanded=False):
+        st.markdown("""
+        These are SQL functions that enhance Archon's capabilities:
+        
+        - **get_distinct_sources()**: Returns all unique documentation sources in the database
+          - Used by the Documentation tab to display all sources
+          - Makes it easier to query and filter by source
+        
+        These functions are automatically installed when you click the button below.
+        """)
+    
+    # Button to set up database functions
+    if st.button("Set Up Helper Functions"):
+        with st.spinner("Setting up database functions..."):
+            success = setup_db_functions()
+            if success:
+                st.success("✅ Database helper functions set up successfully!")
+            else:
+                st.error("❌ Failed to set up database helper functions.")
+                
+                # Show manual SQL instructions
+                st.info("### Manual SQL Setup Instructions")
+                
+                # Provide a link to the Supabase SQL Editor
+                supabase_url = get_env_var("SUPABASE_URL")
+                if supabase_url:
+                    dashboard_url = get_supabase_sql_editor_url(supabase_url)
+                    st.markdown(f"**Step 1:** [Open Your Supabase SQL Editor with this URL]({dashboard_url})")
+                else:
+                    st.markdown("**Step 1:** Open your Supabase Dashboard and navigate to the SQL Editor")
+                
+                st.markdown("**Step 2:** Create a new SQL query")
+                st.markdown("**Step 3:** Copy and execute the following SQL:")
+                
+                # Load and display the SQL for get_distinct_sources
+                try:
+                    sql_file_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 
+                                            'create_get_distinct_sources.sql')
+                    
+                    with open(sql_file_path, 'r') as f:
+                        sql_function = f.read()
+                    
+                    st.code(sql_function, language="sql")
+                except Exception as e:
+                    st.error(f"Error loading SQL file: {str(e)}")
+    
+    st.markdown("---")
     
     # Site Pages Table Setup
     st.subheader("Site Pages Table")
