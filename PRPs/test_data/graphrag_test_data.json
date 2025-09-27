@@ -1,0 +1,258 @@
+{
+  "test_documents": [
+    {
+      "id": "doc_oauth_intro",
+      "url": "https://docs.example.com/auth/oauth2-introduction",
+      "content": "OAuth 2.0 is an authorization framework that enables applications to obtain limited access to user accounts on an HTTP service. It works by delegating user authentication to the service that hosts the user account and authorizing third-party applications to access the user account. OAuth 2.0 provides authorization flows for web and desktop applications, as well as mobile devices.",
+      "metadata": {
+        "topic": "authentication",
+        "subtopic": "oauth2",
+        "difficulty": "intermediate",
+        "last_updated": "2024-01-15"
+      },
+      "embedding_sample": "[0.0234, -0.0156, 0.0892, ...]"
+    },
+    {
+      "id": "doc_jwt_tokens",
+      "url": "https://docs.example.com/auth/jwt-tokens",
+      "content": "JSON Web Tokens (JWT) are an open standard (RFC 7519) that defines a compact and self-contained way for securely transmitting information between parties as a JSON object. This information can be verified and trusted because it is digitally signed. JWTs can be signed using a secret (with the HMAC algorithm) or a public/private key pair using RSA or ECDSA. When used with OAuth 2.0, JWTs serve as access tokens.",
+      "metadata": {
+        "topic": "authentication",
+        "subtopic": "jwt",
+        "difficulty": "intermediate",
+        "last_updated": "2024-01-20"
+      },
+      "embedding_sample": "[0.0156, 0.0234, -0.0445, ...]"
+    },
+    {
+      "id": "doc_session_mgmt",
+      "url": "https://docs.example.com/auth/session-management",
+      "content": "Session management is a critical component of web application security. It involves tracking user state and maintaining authentication across multiple requests. Sessions can be implemented using cookies, tokens, or server-side storage. When implementing OAuth 2.0, session management becomes crucial for maintaining the authentication state after the OAuth flow completes. Best practices include using secure, httpOnly cookies, implementing proper session timeouts, and providing secure logout functionality.",
+      "metadata": {
+        "topic": "authentication",
+        "subtopic": "sessions",
+        "difficulty": "advanced",
+        "last_updated": "2024-02-01"
+      },
+      "embedding_sample": "[0.0445, 0.0156, 0.0234, ...]"
+    },
+    {
+      "id": "doc_microservices",
+      "url": "https://docs.example.com/architecture/microservices",
+      "content": "Microservices architecture is a design approach where applications are built as a collection of loosely coupled services. Each service is self-contained and implements a single business capability. In a microservices architecture, authentication and authorization become distributed concerns. OAuth 2.0 and JWT tokens are commonly used to handle authentication across services, with API gateways managing token validation and service-to-service communication.",
+      "metadata": {
+        "topic": "architecture",
+        "subtopic": "microservices",
+        "difficulty": "advanced",
+        "last_updated": "2024-02-10"
+      },
+      "embedding_sample": "[0.0667, -0.0234, 0.0156, ...]"
+    },
+    {
+      "id": "doc_database_patterns",
+      "url": "https://docs.example.com/database/patterns",
+      "content": "Database design patterns are crucial for scalable applications. Common patterns include Repository, Unit of Work, and CQRS. When implementing authentication systems, database patterns must consider user data storage, session management, and token storage. For OAuth 2.0 implementations, storing refresh tokens securely and managing token lifecycles are critical considerations.",
+      "metadata": {
+        "topic": "database",
+        "subtopic": "patterns",
+        "difficulty": "intermediate",
+        "last_updated": "2024-02-15"
+      },
+      "embedding_sample": "[0.0892, 0.0445, -0.0667, ...]"
+    }
+  ],
+  "test_relationships": [
+    {
+      "from": "doc_oauth_intro",
+      "to": "doc_jwt_tokens",
+      "type": "references",
+      "metadata": {
+        "strength": 0.9,
+        "reference_type": "uses",
+        "context": "OAuth 2.0 commonly uses JWT as access tokens"
+      }
+    },
+    {
+      "from": "doc_jwt_tokens",
+      "to": "doc_session_mgmt",
+      "type": "references",
+      "metadata": {
+        "strength": 0.8,
+        "reference_type": "related",
+        "context": "JWT tokens are used in session management"
+      }
+    },
+    {
+      "from": "doc_session_mgmt",
+      "to": "doc_oauth_intro",
+      "type": "references",
+      "metadata": {
+        "strength": 0.85,
+        "reference_type": "implements",
+        "context": "Session management implements OAuth 2.0 state persistence"
+      }
+    },
+    {
+      "from": "doc_microservices",
+      "to": "doc_oauth_intro",
+      "type": "depends_on",
+      "metadata": {
+        "strength": 0.7,
+        "dependency_type": "authentication",
+        "context": "Microservices require OAuth for distributed auth"
+      }
+    },
+    {
+      "from": "doc_database_patterns",
+      "to": "doc_session_mgmt",
+      "type": "references",
+      "metadata": {
+        "strength": 0.6,
+        "reference_type": "storage",
+        "context": "Database patterns for session storage"
+      }
+    },
+    {
+      "from": "doc_oauth_intro",
+      "to": "doc_jwt_tokens",
+      "type": "similar_to",
+      "metadata": {
+        "similarity_score": 0.85,
+        "similarity_type": "semantic"
+      }
+    },
+    {
+      "from": "doc_oauth_intro",
+      "to": "doc_session_mgmt",
+      "type": "similar_to",
+      "metadata": {
+        "similarity_score": 0.75,
+        "similarity_type": "semantic"
+      }
+    },
+    {
+      "from": "doc_jwt_tokens",
+      "to": "doc_session_mgmt",
+      "type": "similar_to",
+      "metadata": {
+        "similarity_score": 0.80,
+        "similarity_type": "semantic"
+      }
+    }
+  ],
+  "test_topics": [
+    {
+      "id": "topic_authentication",
+      "name": "Authentication & Authorization",
+      "documents": ["doc_oauth_intro", "doc_jwt_tokens", "doc_session_mgmt"],
+      "keywords": ["oauth", "jwt", "session", "authentication", "authorization"],
+      "importance": 1.0
+    },
+    {
+      "id": "topic_architecture",
+      "name": "System Architecture",
+      "documents": ["doc_microservices", "doc_database_patterns"],
+      "keywords": ["microservices", "patterns", "design", "scalability"],
+      "importance": 0.9
+    }
+  ],
+  "test_queries": [
+    {
+      "query": "How does OAuth 2.0 work?",
+      "expected_documents": ["doc_oauth_intro", "doc_jwt_tokens"],
+      "expected_relationships": ["doc_oauth_intro->doc_jwt_tokens"],
+      "query_type": "simple"
+    },
+    {
+      "query": "Explain the relationship between OAuth, JWT, and session management",
+      "expected_documents": ["doc_oauth_intro", "doc_jwt_tokens", "doc_session_mgmt"],
+      "expected_relationships": [
+        "doc_oauth_intro->doc_jwt_tokens",
+        "doc_jwt_tokens->doc_session_mgmt",
+        "doc_session_mgmt->doc_oauth_intro"
+      ],
+      "query_type": "multi_entity"
+    },
+    {
+      "query": "How do microservices handle authentication?",
+      "expected_documents": ["doc_microservices", "doc_oauth_intro", "doc_jwt_tokens"],
+      "expected_relationships": ["doc_microservices->doc_oauth_intro"],
+      "query_type": "graph_traversal"
+    },
+    {
+      "query": "Design a complete authentication system",
+      "expected_documents": ["doc_oauth_intro", "doc_jwt_tokens", "doc_session_mgmt", "doc_database_patterns"],
+      "expected_relationships": [
+        "doc_oauth_intro->doc_jwt_tokens",
+        "doc_jwt_tokens->doc_session_mgmt",
+        "doc_database_patterns->doc_session_mgmt"
+      ],
+      "query_type": "complex"
+    }
+  ],
+  "validation_tests": [
+    {
+      "name": "Vector Search Accuracy",
+      "description": "Test that vector similarity returns relevant documents",
+      "test_cases": [
+        {
+          "embedding": "[0.0234, -0.0156, 0.0892, ...]",
+          "expected_similar": ["doc_oauth_intro", "doc_jwt_tokens"],
+          "similarity_threshold": 0.7
+        }
+      ]
+    },
+    {
+      "name": "Graph Traversal Depth",
+      "description": "Test multi-hop graph traversal",
+      "test_cases": [
+        {
+          "start_node": "doc_oauth_intro",
+          "max_depth": 2,
+          "expected_nodes": ["doc_jwt_tokens", "doc_session_mgmt", "doc_database_patterns"],
+          "relationship_types": ["references", "similar_to"]
+        }
+      ]
+    },
+    {
+      "name": "Community Detection",
+      "description": "Test that related documents form communities",
+      "test_cases": [
+        {
+          "algorithm": "leiden",
+          "expected_communities": [
+            ["doc_oauth_intro", "doc_jwt_tokens", "doc_session_mgmt"],
+            ["doc_microservices", "doc_database_patterns"]
+          ],
+          "min_community_size": 2
+        }
+      ]
+    },
+    {
+      "name": "Dual Write Consistency",
+      "description": "Test that both databases contain same data",
+      "test_cases": [
+        {
+          "operation": "insert",
+          "document_count": 5,
+          "expected_postgres_count": 5,
+          "expected_surreal_count": 5,
+          "consistency_check": true
+        }
+      ]
+    }
+  ],
+  "performance_baselines": {
+    "postgresql": {
+      "simple_query_latency_ms": 50,
+      "complex_query_latency_ms": 200,
+      "accuracy_score": 0.75
+    },
+    "surrealdb_expected": {
+      "simple_query_latency_ms": 60,
+      "complex_query_latency_ms": 150,
+      "accuracy_score": 0.90,
+      "graph_traversal_bonus": 0.15
+    }
+  }
+}
