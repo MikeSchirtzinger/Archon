@@ -26,5 +26,8 @@ UAT/
 
 .DS_Store
 
+# SurrealDB local data
+surreal-data/
+
 # Local release notes testing
 release-notes-*.md

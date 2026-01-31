@@ -7,10 +7,7 @@ Consolidates both utility functions and class-based service.
 
 from typing import Any
 
-from supabase import Client
-
 from ..config.logfire_config import get_logger, search_logger
-from .client_manager import get_supabase_client
 from .llm_provider_service import extract_message_text, get_llm_client
 
 logger = get_logger(__name__)
@@ -169,7 +166,7 @@ Requirements:
 - Use proper capitalization
 
 Examples:
-- "Anthropic Documentation" 
+- "Anthropic Documentation"
 - "OpenAI API Reference"
 - "Mem0 llms.txt"
 - "Supabase Docs"
@@ -212,7 +209,7 @@ Generate only the title, nothing else."""
 
 
 async def update_source_info(
-    client: Client,
+    repos_or_client,
     source_id: str,
     summary: str,
     word_count: int,
@@ -229,7 +226,7 @@ async def update_source_info(
     Update or insert source information in the sources table.
 
     Args:
-        client: Supabase client
+        repos_or_client: Repositories container or Supabase client (for backward compatibility)
         source_id: The source ID (domain)
         summary: Summary of the source
         word_count: Total word count for the source
@@ -238,16 +235,23 @@ async def update_source_info(
         tags: List of tags
         update_frequency: Update frequency in days
     """
+    from .repositories.factory import Repositories, get_repositories
+
+    # Check if we received repositories or a client
+    if isinstance(repos_or_client, Repositories):
+        repos = repos_or_client
+    else:
+        # Legacy: received a client, get repositories
+        repos = get_repositories()
+
     search_logger.info(f"Updating source {source_id} with knowledge_type={knowledge_type}")
     try:
-        # First, check if source already exists to preserve title
-        existing_source = (
-            client.table("archon_sources").select("title").eq("source_id", source_id).execute()
-        )
+        # Check if source already exists to preserve title
+        existing_source = await repos.sources.get_source(source_id)
 
-        if existing_source.data:
+        if existing_source:
             # Source exists - preserve the existing title
-            existing_title = existing_source.data[0]["title"]
+            existing_title = existing_source["title"]
             search_logger.info(f"Preserving existing title for {source_id}: {existing_title}")
 
             # Update metadata while preserving title
@@ -288,7 +292,7 @@ async def update_source_info(
             if source_display_name:
                 upsert_data["source_display_name"] = source_display_name
 
-            client.table("archon_sources").upsert(upsert_data).execute()
+            await repos.sources.create_source(upsert_data)
 
             search_logger.info(
                 f"Updated source {source_id} while preserving title: {existing_title}"
@@ -351,7 +355,7 @@ async def update_source_info(
             if source_display_name:
                 upsert_data["source_display_name"] = source_display_name
 
-            client.table("archon_sources").upsert(upsert_data).execute()
+            await repos.sources.create_source(upsert_data)
             search_logger.info(f"Created/updated source {source_id} with title: {title}")
 
     except Exception as e:
@@ -362,11 +366,20 @@ async def update_source_info(
 class SourceManagementService:
     """Service class for source management operations"""
 
-    def __init__(self, supabase_client=None):
-        """Initialize with optional supabase client"""
-        self.supabase_client = supabase_client or get_supabase_client()
+    def __init__(self, repos=None):
+        """Initialize with optional repositories container"""
 
-    def get_available_sources(self) -> tuple[bool, dict[str, Any]]:
+        self._repos = repos
+
+    @property
+    def repos(self):
+        """Lazy-load repositories."""
+        if self._repos is None:
+            from .repositories.factory import get_repositories
+            self._repos = get_repositories()
+        return self._repos
+
+    async def get_available_sources(self) -> tuple[bool, dict[str, Any]]:
         """
         Get all available sources from the sources table.
 
@@ -376,10 +389,10 @@ class SourceManagementService:
             Tuple of (success, result_dict)
         """
         try:
-            response = self.supabase_client.table("archon_sources").select("*").execute()
+            all_sources = await self.repos.sources.get_all_sources()
 
             sources = []
-            for row in response.data:
+            for row in all_sources:
                 sources.append({
                     "source_id": row["source_id"],
                     "title": row.get("title", ""),
@@ -394,7 +407,7 @@ class SourceManagementService:
             logger.error(f"Error retrieving sources: {e}")
             return False, {"error": f"Error retrieving sources: {str(e)}"}
 
-    def delete_source(self, source_id: str) -> tuple[bool, dict[str, Any]]:
+    async def delete_source(self, source_id: str) -> tuple[bool, dict[str, Any]]:
         """
         Delete a source from the database.
 
@@ -414,16 +427,9 @@ class SourceManagementService:
             # The database will automatically handle deleting related records
             logger.info(f"Deleting source {source_id} (CASCADE will handle related records)")
 
-            source_response = (
-                self.supabase_client.table("archon_sources")
-                .delete()
-                .eq("source_id", source_id)
-                .execute()
-            )
+            success = await self.repos.sources.delete_source(source_id)
 
-            source_deleted = len(source_response.data) if source_response.data else 0
-
-            if source_deleted > 0:
+            if success:
                 logger.info(f"Successfully deleted source {source_id} and all related data via CASCADE")
                 return True, {
                     "source_id": source_id,
@@ -437,7 +443,7 @@ class SourceManagementService:
             logger.error(f"Error deleting source {source_id}: {e}")
             return False, {"error": f"Error deleting source: {str(e)}"}
 
-    def update_source_metadata(
+    async def update_source_metadata(
         self,
         source_id: str,
         title: str = None,
@@ -473,13 +479,8 @@ class SourceManagementService:
             # Handle metadata fields
             if knowledge_type is not None or tags is not None:
                 # Get existing metadata
-                existing = (
-                    self.supabase_client.table("archon_sources")
-                    .select("metadata")
-                    .eq("source_id", source_id)
-                    .execute()
-                )
-                metadata = existing.data[0].get("metadata", {}) if existing.data else {}
+                existing = await self.repos.sources.get_source(source_id)
+                metadata = existing.get("metadata", {}) if existing else {}
 
                 if knowledge_type is not None:
                     metadata["knowledge_type"] = knowledge_type
@@ -492,14 +493,9 @@ class SourceManagementService:
                 return False, {"error": "No update data provided"}
 
             # Update the source
-            response = (
-                self.supabase_client.table("archon_sources")
-                .update(update_data)
-                .eq("source_id", source_id)
-                .execute()
-            )
+            result = await self.repos.sources.update_source(source_id, update_data)
 
-            if response.data:
+            if result:
                 return True, {"source_id": source_id, "updated_fields": list(update_data.keys())}
             else:
                 return False, {"error": f"Source with ID {source_id} not found"}
@@ -540,7 +536,7 @@ class SourceManagementService:
 
             # Create the source info using the utility function
             await update_source_info(
-                self.supabase_client,
+                self.repos,
                 source_id,
                 source_summary,
                 word_count,
@@ -562,7 +558,7 @@ class SourceManagementService:
             logger.error(f"Error creating source info: {e}")
             return False, {"error": f"Error creating source info: {str(e)}"}
 
-    def get_source_details(self, source_id: str) -> tuple[bool, dict[str, Any]]:
+    async def get_source_details(self, source_id: str) -> tuple[bool, dict[str, Any]]:
         """
         Get detailed information about a specific source.
 
@@ -574,35 +570,16 @@ class SourceManagementService:
         """
         try:
             # Get source metadata
-            source_response = (
-                self.supabase_client.table("archon_sources")
-                .select("*")
-                .eq("source_id", source_id)
-                .execute()
-            )
+            source_data = await self.repos.sources.get_source(source_id)
 
-            if not source_response.data:
+            if not source_data:
                 return False, {"error": f"Source with ID {source_id} not found"}
 
-            source_data = source_response.data[0]
-
             # Get page count
-            pages_response = (
-                self.supabase_client.table("archon_crawled_pages")
-                .select("id")
-                .eq("source_id", source_id)
-                .execute()
-            )
-            page_count = len(pages_response.data) if pages_response.data else 0
+            page_count = await self.repos.documents.count_documents_by_source(source_id)
 
             # Get code example count
-            code_response = (
-                self.supabase_client.table("archon_code_examples")
-                .select("id")
-                .eq("source_id", source_id)
-                .execute()
-            )
-            code_count = len(code_response.data) if code_response.data else 0
+            code_count = await self.repos.code_examples.count_code_examples_by_source(source_id)
 
             return True, {
                 "source": source_data,
@@ -614,7 +591,7 @@ class SourceManagementService:
             logger.error(f"Error getting source details: {e}")
             return False, {"error": f"Error getting source details: {str(e)}"}
 
-    def list_sources_by_type(self, knowledge_type: str = None) -> tuple[bool, dict[str, Any]]:
+    async def list_sources_by_type(self, knowledge_type: str = None) -> tuple[bool, dict[str, Any]]:
         """
         List sources filtered by knowledge type.
 
@@ -625,16 +602,12 @@ class SourceManagementService:
             Tuple of (success, result_dict)
         """
         try:
-            query = self.supabase_client.table("archon_sources").select("*")
-
-            if knowledge_type:
-                # Filter by metadata->knowledge_type
-                query = query.contains("metadata", {"knowledge_type": knowledge_type})
-
-            response = query.execute()
+            # Use repository to list sources with filtering
+            result = await self.repos.sources.list_sources(knowledge_type=knowledge_type)
+            all_sources = result["items"]
 
             sources = []
-            for row in response.data:
+            for row in all_sources:
                 metadata = row.get("metadata", {})
                 sources.append({
                     "source_id": row["source_id"],

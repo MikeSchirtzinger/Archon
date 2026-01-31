@@ -31,10 +31,10 @@ from .api_routes.pages_api import router as pages_router
 from .api_routes.progress_api import router as progress_router
 from .api_routes.projects_api import router as projects_router
 from .api_routes.providers_api import router as providers_router
-from .api_routes.version_api import router as version_router
 
 # Import modular API routers
 from .api_routes.settings_api import router as settings_router
+from .api_routes.version_api import router as version_router
 
 # Import Logfire configuration
 from .config.logfire_config import api_logger, setup_logfire
@@ -77,9 +77,19 @@ async def lifespan(app: FastAPI):
 
     try:
         # Validate configuration FIRST - check for anon vs service key
-        from .config.config import get_config
+        from .config.config import DatabaseMode, get_config
 
-        get_config()  # This will raise ConfigurationError if anon key detected
+        config = get_config()  # This will raise ConfigurationError if anon key detected
+
+        # Initialize database connections based on mode
+        if config.database_mode in (DatabaseMode.SURREALDB, DatabaseMode.HYBRID):
+            from .services.repositories.surrealdb.client import get_surreal_client
+            try:
+                await get_surreal_client()
+                logger.info("✅ SurrealDB connection established")
+            except Exception as e:
+                logger.error(f"Failed to connect to SurrealDB: {e}")
+                raise
 
         # Initialize credentials from database FIRST - this is the foundation for everything else
         await initialize_credentials()
@@ -120,7 +130,7 @@ async def lifespan(app: FastAPI):
         _initialization_complete = True
         api_logger.info("🎉 Archon backend started successfully!")
 
-    except Exception as e:
+    except Exception:
         api_logger.error("❌ Failed to start backend", exc_info=True)
         raise
 
@@ -131,6 +141,18 @@ async def lifespan(app: FastAPI):
     api_logger.info("🛑 Shutting down Archon backend...")
 
     try:
+        # Cleanup database connections
+        from .config.config import DatabaseMode, get_config
+        config = get_config()
+
+        if config.database_mode in (DatabaseMode.SURREALDB, DatabaseMode.HYBRID):
+            from .services.repositories.surrealdb.client import close_surreal_client
+            try:
+                await close_surreal_client()
+                api_logger.info("✅ SurrealDB connection closed")
+            except Exception as e:
+                api_logger.warning(f"Could not close SurrealDB connection: {e}", exc_info=True)
+
         # MCP Client cleanup not needed
 
         # Cleanup crawling context
@@ -142,7 +164,7 @@ async def lifespan(app: FastAPI):
 
         api_logger.info("✅ Cleanup completed")
 
-    except Exception as e:
+    except Exception:
         api_logger.error("❌ Error during shutdown", exc_info=True)
 
 

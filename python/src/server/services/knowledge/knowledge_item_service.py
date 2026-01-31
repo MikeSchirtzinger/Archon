@@ -7,6 +7,7 @@ Handles all knowledge item CRUD operations and data transformations.
 from typing import Any
 
 from ...config.logfire_config import safe_logfire_error, safe_logfire_info
+from ..repositories.factory import Repositories, get_repositories
 
 
 class KnowledgeItemService:
@@ -14,14 +15,21 @@ class KnowledgeItemService:
     Service for managing knowledge items including listing, filtering, updating, and deletion.
     """
 
-    def __init__(self, supabase_client):
+    def __init__(self, repos: Repositories | None = None):
         """
         Initialize the knowledge item service.
 
         Args:
-            supabase_client: The Supabase client for database operations
+            repos: Repository container (optional, will create if not provided)
         """
-        self.supabase = supabase_client
+        self._repos = repos
+
+    @property
+    def repos(self) -> Repositories:
+        """Lazy-load repositories."""
+        if self._repos is None:
+            self._repos = get_repositories()
+        return self._repos
 
     async def list_items(
         self,
@@ -43,90 +51,36 @@ class KnowledgeItemService:
             Dict containing items, pagination info, and total count
         """
         try:
-            # Build the query with filters at database level for better performance
-            query = self.supabase.from_("archon_sources").select("*")
-
-            # Apply knowledge type filter at database level if provided
-            if knowledge_type:
-                query = query.contains("metadata", {"knowledge_type": knowledge_type})
-
-            # Apply search filter at database level if provided
-            if search:
-                search_pattern = f"%{search}%"
-                query = query.or_(
-                    f"title.ilike.{search_pattern},summary.ilike.{search_pattern},source_id.ilike.{search_pattern}"
-                )
-
-            # Get total count before pagination
-            # Clone the query for counting
-            count_query = self.supabase.from_("archon_sources").select(
-                "*", count="exact", head=True
+            # Use repository for listing sources
+            result = await self.repos.sources.list_sources(
+                page=page,
+                per_page=per_page,
+                knowledge_type=knowledge_type,
+                search=search,
             )
 
-            # Apply same filters to count query
-            if knowledge_type:
-                count_query = count_query.contains("metadata", {"knowledge_type": knowledge_type})
-
-            if search:
-                search_pattern = f"%{search}%"
-                count_query = count_query.or_(
-                    f"title.ilike.{search_pattern},summary.ilike.{search_pattern},source_id.ilike.{search_pattern}"
-                )
-
-            count_result = count_query.execute()
-            total = count_result.count if hasattr(count_result, "count") else 0
-
-            # Apply pagination at database level
-            start_idx = (page - 1) * per_page
-            query = query.range(start_idx, start_idx + per_page - 1)
-
-            # Execute query
-            result = query.execute()
-            sources = result.data if result.data else []
-
-            # Get source IDs for batch queries
+            sources = result["items"]
+            total = result["total"]
             source_ids = [source["source_id"] for source in sources]
 
-            # Debug log source IDs
             safe_logfire_info(f"Source IDs for batch query: {source_ids}")
 
-            # Batch fetch related data to avoid N+1 queries
-            first_urls = {}
+            # Batch fetch related data
             code_example_counts = {}
             chunk_counts = {}
+            first_urls = {}
 
             if source_ids:
-                # Batch fetch first URLs
-                urls_result = (
-                    self.supabase.from_("archon_crawled_pages")
-                    .select("source_id, url")
-                    .in_("source_id", source_ids)
-                    .execute()
-                )
-
-                # Group URLs by source_id (take first one for each)
-                for item in urls_result.data or []:
-                    if item["source_id"] not in first_urls:
-                        first_urls[item["source_id"]] = item["url"]
-
-                # Get code example counts per source - NO CONTENT, just counts!
-                # Fetch counts individually for each source
+                # Get first URLs from documents
                 for source_id in source_ids:
-                    count_result = (
-                        self.supabase.from_("archon_code_examples")
-                        .select("id", count="exact", head=True)
-                        .eq("source_id", source_id)
-                        .execute()
-                    )
-                    code_example_counts[source_id] = (
-                        count_result.count if hasattr(count_result, "count") else 0
-                    )
+                    first_url = await self.repos.documents.get_first_url_for_source(source_id)
+                    if first_url:
+                        first_urls[source_id] = first_url
 
-                # Ensure all sources have a count (default to 0)
+                # Get code example and document counts
                 for source_id in source_ids:
-                    if source_id not in code_example_counts:
-                        code_example_counts[source_id] = 0
-                    chunk_counts[source_id] = 0  # Default to 0 to avoid timeout
+                    code_example_counts[source_id] = await self.repos.code_examples.count_code_examples_by_source(source_id)
+                    chunk_counts[source_id] = await self.repos.documents.count_documents_by_source(source_id)
 
                 safe_logfire_info(f"Code example counts: {code_example_counts}")
 
@@ -136,18 +90,17 @@ class KnowledgeItemService:
                 source_id = source["source_id"]
                 source_metadata = source.get("metadata", {})
 
-                # Use the original source_url from the source record (the URL the user entered)
-                # Fall back to first crawled page URL, then to source:// format as last resort
+                # Use the original source_url from the source record
                 source_url = source.get("source_url")
                 if source_url:
                     display_url = source_url
                 else:
                     display_url = first_urls.get(source_id, f"source://{source_id}")
-                
+
                 code_examples_count = code_example_counts.get(source_id, 0)
                 chunks_count = chunk_counts.get(source_id, 0)
 
-                # Determine source type - use display_url for type detection
+                # Determine source type
                 source_type = self._determine_source_type(source_metadata, display_url)
 
                 item = {
@@ -155,10 +108,10 @@ class KnowledgeItemService:
                     "title": source.get("title", source.get("summary", "Untitled")),
                     "url": display_url,
                     "source_id": source_id,
-                    "source_type": source_type,  # Add top-level source_type field
+                    "source_type": source_type,
                     "code_examples": [{"count": code_examples_count}]
                     if code_examples_count > 0
-                    else [],  # Minimal array just for count display
+                    else [],
                     "metadata": {
                         "knowledge_type": source_metadata.get("knowledge_type", "technical"),
                         "tags": source_metadata.get("tags", []),
@@ -212,20 +165,14 @@ class KnowledgeItemService:
         try:
             safe_logfire_info(f"Getting knowledge item | source_id={source_id}")
 
-            # Get the source record
-            result = (
-                self.supabase.from_("archon_sources")
-                .select("*")
-                .eq("source_id", source_id)
-                .single()
-                .execute()
-            )
+            # Get the source record using repository
+            source = await self.repos.sources.get_source(source_id)
 
-            if not result.data:
+            if not source:
                 return None
 
             # Transform the source to item format
-            item = await self._transform_source_to_item(result.data)
+            item = await self._transform_source_to_item(source)
             return item
 
         except Exception as e:
@@ -272,28 +219,18 @@ class KnowledgeItemService:
 
             if metadata_updates:
                 # Get current metadata
-                current_response = (
-                    self.supabase.table("archon_sources")
-                    .select("metadata")
-                    .eq("source_id", source_id)
-                    .execute()
-                )
-                if current_response.data:
-                    current_metadata = current_response.data[0].get("metadata", {})
+                current_source = await self.repos.sources.get_source(source_id)
+                if current_source:
+                    current_metadata = current_source.get("metadata", {})
                     current_metadata.update(metadata_updates)
                     update_data["metadata"] = current_metadata
                 else:
                     update_data["metadata"] = metadata_updates
 
-            # Perform the update
-            result = (
-                self.supabase.table("archon_sources")
-                .update(update_data)
-                .eq("source_id", source_id)
-                .execute()
-            )
+            # Perform the update using repository
+            result = await self.repos.sources.update_source(source_id, update_data)
 
-            if result.data:
+            if result:
                 safe_logfire_info(f"Knowledge item updated successfully | source_id={source_id}")
                 return True, {
                     "success": True,
@@ -318,23 +255,22 @@ class KnowledgeItemService:
             Dict containing sources list and count
         """
         try:
-            # Query the sources table
-            result = self.supabase.from_("archon_sources").select("*").order("source_id").execute()
+            # Use repository to get all sources
+            all_sources = await self.repos.sources.get_all_sources()
 
             # Format the sources
             sources = []
-            if result.data:
-                for source in result.data:
-                    sources.append({
-                        "source_id": source.get("source_id"),
-                        "title": source.get("title", source.get("summary", "Untitled")),
-                        "summary": source.get("summary"),
-                        "metadata": source.get("metadata", {}),
-                        "total_words": source.get("total_words", source.get("total_word_count", 0)),
-                        "update_frequency": source.get("update_frequency", 7),
-                        "created_at": source.get("created_at"),
-                        "updated_at": source.get("updated_at", source.get("created_at")),
-                    })
+            for source in all_sources:
+                sources.append({
+                    "source_id": source.get("source_id"),
+                    "title": source.get("title", source.get("summary", "Untitled")),
+                    "summary": source.get("summary"),
+                    "metadata": source.get("metadata", {}),
+                    "total_words": source.get("total_words", source.get("total_word_count", 0)),
+                    "update_frequency": source.get("update_frequency", 7),
+                    "created_at": source.get("created_at"),
+                    "updated_at": source.get("updated_at", source.get("created_at")),
+                })
 
             return {"success": True, "sources": sources, "count": len(sources)}
 
@@ -402,17 +338,9 @@ class KnowledgeItemService:
     async def _get_first_page_url(self, source_id: str) -> str:
         """Get the first page URL for a source."""
         try:
-            pages_response = (
-                self.supabase.from_("archon_crawled_pages")
-                .select("url")
-                .eq("source_id", source_id)
-                .limit(1)
-                .execute()
-            )
-
-            if pages_response.data:
-                return pages_response.data[0].get("url", f"source://{source_id}")
-
+            url = await self.repos.documents.get_first_url_for_source(source_id)
+            if url:
+                return url
         except Exception:
             pass
 
@@ -421,15 +349,7 @@ class KnowledgeItemService:
     async def _get_code_examples(self, source_id: str) -> list[dict[str, Any]]:
         """Get code examples for a source."""
         try:
-            code_examples_response = (
-                self.supabase.from_("archon_code_examples")
-                .select("id, content, summary, metadata")
-                .eq("source_id", source_id)
-                .execute()
-            )
-
-            return code_examples_response.data if code_examples_response.data else []
-
+            return await self.repos.code_examples.get_code_examples_by_source(source_id)
         except Exception:
             return []
 
@@ -462,18 +382,7 @@ class KnowledgeItemService:
     async def _get_chunks_count(self, source_id: str) -> int:
         """Get the actual number of chunks for a source."""
         try:
-            # Count the actual rows in crawled_pages for this source
-            result = (
-                self.supabase.table("archon_crawled_pages")
-                .select("*", count="exact")
-                .eq("source_id", source_id)
-                .execute()
-            )
-
-            # Return the count of pages (chunks)
-            return result.count if result.count else 0
-
+            return await self.repos.documents.count_documents_by_source(source_id)
         except Exception as e:
-            # If we can't get chunk count, return 0
             safe_logfire_info(f"Failed to get chunk count for {source_id}: {e}")
             return 0

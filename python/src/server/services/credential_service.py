@@ -7,19 +7,16 @@ Credentials include API keys, service credentials, and application configuration
 
 import base64
 import os
-import re
 import time
 from dataclasses import dataclass
-
-# Removed direct logging import - using unified config
 from typing import Any
 
 from cryptography.fernet import Fernet
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
-from supabase import Client, create_client
 
 from ..config.logfire_config import get_logger
+from .repositories.factory import Repositories, get_repositories
 
 logger = get_logger(__name__)
 
@@ -36,50 +33,23 @@ class CredentialItem:
     description: str | None = None
 
 
-
-
 class CredentialService:
     """Service for managing application credentials and configuration."""
 
-    def __init__(self):
-        self._supabase: Client | None = None
+    def __init__(self, repos: Repositories | None = None):
+        self._repos = repos
         self._cache: dict[str, Any] = {}
         self._cache_initialized = False
         self._rag_settings_cache: dict[str, Any] | None = None
         self._rag_cache_timestamp: float | None = None
         self._rag_cache_ttl = 300  # 5 minutes TTL for RAG settings cache
 
-    def _get_supabase_client(self) -> Client:
-        """
-        Get or create a properly configured Supabase client using environment variables.
-        Uses the standard Supabase client initialization.
-        """
-        if self._supabase is None:
-            url = os.getenv("SUPABASE_URL")
-            key = os.getenv("SUPABASE_SERVICE_KEY")
-
-            if not url or not key:
-                raise ValueError(
-                    "SUPABASE_URL and SUPABASE_SERVICE_KEY must be set in environment variables"
-                )
-
-            try:
-                # Initialize with standard Supabase client - no need for custom headers
-                self._supabase = create_client(url, key)
-
-                # Extract project ID from URL for logging purposes only
-                match = re.match(r"https://([^.]+)\.supabase\.co", url)
-                if match:
-                    project_id = match.group(1)
-                    logger.debug(f"Supabase client initialized for project: {project_id}")
-                else:
-                    logger.debug("Supabase client initialized successfully")
-
-            except Exception as e:
-                logger.error(f"Error initializing Supabase client: {e}")
-                raise
-
-        return self._supabase
+    @property
+    def repos(self) -> Repositories:
+        """Lazy-load repositories."""
+        if self._repos is None:
+            self._repos = get_repositories()
+        return self._repos
 
     def _get_encryption_key(self) -> bytes:
         """Generate encryption key from environment variables."""
@@ -126,13 +96,11 @@ class CredentialService:
     async def load_all_credentials(self) -> dict[str, Any]:
         """Load all credentials from database and cache them."""
         try:
-            supabase = self._get_supabase_client()
-
-            # Fetch all credentials
-            result = supabase.table("archon_settings").select("*").execute()
+            # Fetch all settings from repository
+            settings_list = await self.repos.settings.get_all_settings()
 
             credentials = {}
-            for item in result.data:
+            for item in settings_list:
                 key = item["key"]
                 if item["is_encrypted"] and item["encrypted_value"]:
                     # For encrypted values, we store the encrypted version
@@ -197,18 +165,8 @@ class CredentialService:
     ) -> bool:
         """Set a credential value."""
         try:
-            supabase = self._get_supabase_client()
-
             if is_encrypted:
                 encrypted_value = self._encrypt_value(value)
-                data = {
-                    "key": key,
-                    "encrypted_value": encrypted_value,
-                    "value": None,
-                    "is_encrypted": True,
-                    "category": category,
-                    "description": description,
-                }
                 # Update cache with encrypted info
                 self._cache[key] = {
                     "encrypted_value": encrypted_value,
@@ -217,23 +175,18 @@ class CredentialService:
                     "description": description,
                 }
             else:
-                data = {
-                    "key": key,
-                    "value": value,
-                    "encrypted_value": None,
-                    "is_encrypted": False,
-                    "category": category,
-                    "description": description,
-                }
                 # Update cache with plain value
                 self._cache[key] = value
 
-            # Upsert to database with proper conflict handling
-            # Since we validate service key at startup, permission errors here indicate actual database issues
-            supabase.table("archon_settings").upsert(
-                data,
-                on_conflict="key",  # Specify the unique column for conflict resolution
-            ).execute()
+            # Upsert to repository
+            await self.repos.settings.upsert_setting(
+                key=key,
+                value=value if not is_encrypted else None,
+                encrypted_value=encrypted_value if is_encrypted else None,
+                is_encrypted=is_encrypted,
+                category=category,
+                description=description,
+            )
 
             # Invalidate RAG settings cache if this is a rag_strategy setting
             if category == "rag_strategy":
@@ -252,7 +205,6 @@ class CredentialService:
                 # Also invalidate LLM provider service cache for provider config
                 try:
                     from . import llm_provider_service
-                    # Clear the provider config caches that depend on RAG settings
                     cache_keys_to_clear = ["provider_config_llm", "provider_config_embedding", "rag_strategy_settings"]
                     for cache_key in cache_keys_to_clear:
                         if cache_key in llm_provider_service._settings_cache:
@@ -275,17 +227,18 @@ class CredentialService:
     async def delete_credential(self, key: str) -> bool:
         """Delete a credential."""
         try:
-            supabase = self._get_supabase_client()
+            # Delete from repository
+            success = await self.repos.settings.delete_setting(key)
 
-            # Since we validate service key at startup, we can directly execute
-            supabase.table("archon_settings").delete().eq("key", key).execute()
+            if not success:
+                logger.warning(f"Setting {key} not found for deletion")
+                return False
 
             # Remove from cache
             if key in self._cache:
                 del self._cache[key]
 
             # Invalidate RAG settings cache if this was a rag_strategy setting
-            # We check the cache to see if the deleted key was in rag_strategy category
             if self._rag_settings_cache is not None and key in self._rag_settings_cache:
                 self._rag_settings_cache = None
                 self._rag_cache_timestamp = None
@@ -302,7 +255,6 @@ class CredentialService:
                 # Also invalidate LLM provider service cache for provider config
                 try:
                     from . import llm_provider_service
-                    # Clear the provider config caches that depend on RAG settings
                     cache_keys_to_clear = ["provider_config_llm", "provider_config_embedding", "rag_strategy_settings"]
                     for cache_key in cache_keys_to_clear:
                         if cache_key in llm_provider_service._settings_cache:
@@ -339,22 +291,21 @@ class CredentialService:
                 return self._rag_settings_cache
 
         try:
-            supabase = self._get_supabase_client()
-            result = (
-                supabase.table("archon_settings").select("*").eq("category", category).execute()
-            )
+            # Get all settings and filter by category
+            all_settings = await self.repos.settings.get_all_settings()
 
             credentials = {}
-            for item in result.data:
-                key = item["key"]
-                if item["is_encrypted"]:
-                    credentials[key] = {
-                        "value": "[ENCRYPTED]",
-                        "is_encrypted": True,
-                        "description": item["description"],
-                    }
-                else:
-                    credentials[key] = item["value"]
+            for item in all_settings:
+                if item.get("category") == category:
+                    key = item["key"]
+                    if item["is_encrypted"]:
+                        credentials[key] = {
+                            "value": "[ENCRYPTED]",
+                            "is_encrypted": True,
+                            "description": item["description"],
+                        }
+                    else:
+                        credentials[key] = item["value"]
 
             # Cache rag_strategy results
             if category == "rag_strategy":
@@ -371,11 +322,10 @@ class CredentialService:
     async def list_all_credentials(self) -> list[CredentialItem]:
         """Get all credentials as a list of CredentialItem objects (for Settings UI)."""
         try:
-            supabase = self._get_supabase_client()
-            result = supabase.table("archon_settings").select("*").execute()
+            settings_list = await self.repos.settings.get_all_settings()
 
             credentials = []
-            for item in result.data:
+            for item in settings_list:
                 if item["is_encrypted"] and item["encrypted_value"]:
                     cred = CredentialItem(
                         key=item["key"],
@@ -456,7 +406,7 @@ class CredentialService:
                     if explicit_embedding_provider and explicit_embedding_provider not in embedding_capable_providers:
                         logger.warning(f"Invalid embedding provider '{explicit_embedding_provider}' doesn't support embeddings, defaulting to OpenAI")
                     provider = "openai"
-                    logger.debug(f"No explicit embedding provider set, defaulting to OpenAI for backward compatibility")
+                    logger.debug("No explicit embedding provider set, defaulting to OpenAI for backward compatibility")
             else:
                 provider = rag_settings.get("LLM_PROVIDER", "openai")
                 # Ensure provider is a valid string, not a boolean or other type

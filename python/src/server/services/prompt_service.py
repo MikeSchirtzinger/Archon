@@ -6,11 +6,9 @@ Prompts are loaded from the database at startup and cached in memory for
 fast access during agent operations.
 """
 
-# Removed direct logging import - using unified config
 from datetime import datetime
 
 from ..config.logfire_config import get_logger
-from ..utils import get_supabase_client
 
 logger = get_logger(__name__)
 
@@ -28,6 +26,12 @@ class PromptService:
             cls._instance = super().__new__(cls)
         return cls._instance
 
+    @property
+    def repos(self):
+        """Lazy-load repositories."""
+        from .repositories.factory import get_repositories
+        return get_repositories()
+
     async def load_prompts(self) -> None:
         """
         Load all prompts from database into memory.
@@ -35,13 +39,12 @@ class PromptService:
         """
         try:
             logger.info("Loading prompts from database...")
-            supabase = get_supabase_client()
 
-            response = supabase.table("archon_prompts").select("*").execute()
+            prompts = await self.repos.settings.get_all_prompts()
 
-            if response.data:
+            if prompts:
                 self._prompts = {
-                    prompt["prompt_name"]: prompt["prompt"] for prompt in response.data
+                    prompt["prompt_name"]: prompt["prompt"] for prompt in prompts
                 }
                 self._last_loaded = datetime.now()
                 logger.info(f"Loaded {len(self._prompts)} prompts into memory")

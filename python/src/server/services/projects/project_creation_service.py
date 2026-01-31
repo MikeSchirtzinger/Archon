@@ -5,13 +5,11 @@ This module handles the complex project creation workflow including
 AI-assisted documentation generation and progress tracking.
 """
 
-# Removed direct logging import - using unified config
 from datetime import UTC, datetime
 from typing import Any
 
-from src.server.utils import get_supabase_client
-
 from ...config.logfire_config import get_logger
+from ..repositories.factory import Repositories, get_repositories
 
 logger = get_logger(__name__)
 
@@ -19,9 +17,16 @@ logger = get_logger(__name__)
 class ProjectCreationService:
     """Service class for advanced project creation with AI assistance"""
 
-    def __init__(self, supabase_client=None):
-        """Initialize with optional supabase client"""
-        self.supabase_client = supabase_client or get_supabase_client()
+    def __init__(self, repos: Repositories | None = None):
+        """Initialize with optional repositories container"""
+        self._repos = repos
+
+    @property
+    def repos(self) -> Repositories:
+        """Lazy-load repositories."""
+        if self._repos is None:
+            self._repos = get_repositories()
+        return self._repos
 
     async def create_project_with_ai(
         self,
@@ -67,14 +72,9 @@ class ProjectCreationService:
                 if key in kwargs:
                     project_data[key] = kwargs[key]
 
-            # Create the project in database
-            response = self.supabase_client.table("archon_projects").insert(project_data).execute()
-            if hasattr(response, "error") and response.error:
-                raise RuntimeError(f"Supabase insert failed for project '{title}': {response.error}")
-            if not response.data:
-                raise RuntimeError(f"Insert returned no data for project '{title}'")
-
-            project_id = response.data[0]["id"]
+            # Create the project in database via repository
+            created_project = await self.repos.projects.create_project(project_data)
+            project_id = created_project["id"]
             logger.info(f"Created project {project_id} in database")
 
             # AI processing step
@@ -85,14 +85,8 @@ class ProjectCreationService:
             )
 
             # Final success - fetch complete project data
-            final_project_response = (
-                self.supabase_client.table("archon_projects")
-                .select("*")
-                .eq("id", project_id)
-                .execute()
-            )
-            if final_project_response.data:
-                final_project = final_project_response.data[0]
+            final_project = await self.repos.projects.get_project(project_id)
+            if final_project:
 
                 # Prepare project data for frontend
                 project_data_for_frontend = {

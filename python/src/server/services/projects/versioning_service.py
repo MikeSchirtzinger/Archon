@@ -5,11 +5,8 @@ This module provides core business logic for document versioning operations
 that can be shared between MCP tools and FastAPI endpoints.
 """
 
-# Removed direct logging import - using unified config
 from datetime import datetime
 from typing import Any
-
-from src.server.utils import get_supabase_client
 
 from ...config.logfire_config import get_logger
 
@@ -19,11 +16,19 @@ logger = get_logger(__name__)
 class VersioningService:
     """Service class for document versioning operations"""
 
-    def __init__(self, supabase_client=None):
-        """Initialize with optional supabase client"""
-        self.supabase_client = supabase_client or get_supabase_client()
+    def __init__(self, repos=None):
+        """Initialize with optional repositories container"""
+        self._repos = repos
 
-    def create_version(
+    @property
+    def repos(self):
+        """Lazy-load repositories."""
+        if self._repos is None:
+            from ..repositories.factory import get_repositories
+            self._repos = get_repositories()
+        return self._repos
+
+    async def create_version(
         self,
         project_id: str,
         field_name: str,
@@ -41,19 +46,10 @@ class VersioningService:
         """
         try:
             # Get current highest version number for this project/field
-            existing_versions = (
-                self.supabase_client.table("archon_document_versions")
-                .select("version_number")
-                .eq("project_id", project_id)
-                .eq("field_name", field_name)
-                .order("version_number", desc=True)
-                .limit(1)
-                .execute()
+            highest_version = await self.repos.projects.get_highest_version_number(
+                project_id, field_name
             )
-
-            next_version = 1
-            if existing_versions.data:
-                next_version = existing_versions.data[0]["version_number"] + 1
+            next_version = highest_version + 1
 
             # Create new version record
             version_data = {
@@ -68,27 +64,20 @@ class VersioningService:
                 "created_at": datetime.now().isoformat(),
             }
 
-            result = (
-                self.supabase_client.table("archon_document_versions")
-                .insert(version_data)
-                .execute()
-            )
+            result = await self.repos.projects.create_version(version_data)
 
-            if result.data:
-                return True, {
-                    "version": result.data[0],
-                    "project_id": project_id,
-                    "field_name": field_name,
-                    "version_number": next_version,
-                }
-            else:
-                return False, {"error": "Failed to create version snapshot"}
+            return True, {
+                "version": result,
+                "project_id": project_id,
+                "field_name": field_name,
+                "version_number": next_version,
+            }
 
         except Exception as e:
             logger.error(f"Error creating version: {e}")
             return False, {"error": f"Error creating version: {str(e)}"}
 
-    def list_versions(self, project_id: str, field_name: str = None) -> tuple[bool, dict[str, Any]]:
+    async def list_versions(self, project_id: str, field_name: str = None) -> tuple[bool, dict[str, Any]]:
         """
         Get version history for project JSONB fields.
 
@@ -96,34 +85,20 @@ class VersioningService:
             Tuple of (success, result_dict)
         """
         try:
-            # Build query
-            query = (
-                self.supabase_client.table("archon_document_versions")
-                .select("*")
-                .eq("project_id", project_id)
-            )
+            versions = await self.repos.projects.get_version_history(project_id, field_name)
 
-            if field_name:
-                query = query.eq("field_name", field_name)
-
-            # Get versions ordered by version number descending
-            result = query.order("version_number", desc=True).execute()
-
-            if result.data is not None:
-                return True, {
-                    "project_id": project_id,
-                    "field_name": field_name,
-                    "versions": result.data,
-                    "total_count": len(result.data),
-                }
-            else:
-                return False, {"error": "Failed to retrieve version history"}
+            return True, {
+                "project_id": project_id,
+                "field_name": field_name,
+                "versions": versions,
+                "total_count": len(versions),
+            }
 
         except Exception as e:
             logger.error(f"Error getting version history: {e}")
             return False, {"error": f"Error getting version history: {str(e)}"}
 
-    def get_version_content(
+    async def get_version_content(
         self, project_id: str, field_name: str, version_number: int
     ) -> tuple[bool, dict[str, Any]]:
         """
@@ -133,18 +108,9 @@ class VersioningService:
             Tuple of (success, result_dict)
         """
         try:
-            # Query for specific version
-            result = (
-                self.supabase_client.table("archon_document_versions")
-                .select("*")
-                .eq("project_id", project_id)
-                .eq("field_name", field_name)
-                .eq("version_number", version_number)
-                .execute()
-            )
+            version = await self.repos.projects.get_version(project_id, field_name, version_number)
 
-            if result.data:
-                version = result.data[0]
+            if version:
                 return True, {
                     "version": version,
                     "content": version["content"],
@@ -158,7 +124,7 @@ class VersioningService:
             logger.error(f"Error getting version content: {e}")
             return False, {"error": f"Error getting version content: {str(e)}"}
 
-    def restore_version(
+    async def restore_version(
         self, project_id: str, field_name: str, version_number: int, restored_by: str = "system"
     ) -> tuple[bool, dict[str, Any]]:
         """
@@ -169,35 +135,24 @@ class VersioningService:
         """
         try:
             # Get the version to restore
-            version_result = (
-                self.supabase_client.table("archon_document_versions")
-                .select("*")
-                .eq("project_id", project_id)
-                .eq("field_name", field_name)
-                .eq("version_number", version_number)
-                .execute()
+            version_to_restore = await self.repos.projects.get_version(
+                project_id, field_name, version_number
             )
 
-            if not version_result.data:
+            if not version_to_restore:
                 return False, {
                     "error": f"Version {version_number} not found for {field_name} in project {project_id}"
                 }
 
-            version_to_restore = version_result.data[0]
             content_to_restore = version_to_restore["content"]
 
             # Get current content to create backup
-            current_project = (
-                self.supabase_client.table("archon_projects")
-                .select(field_name)
-                .eq("id", project_id)
-                .execute()
-            )
-            if current_project.data:
-                current_content = current_project.data[0].get(field_name, {})
+            current_project = await self.repos.projects.get_project(project_id)
+            if current_project:
+                current_content = current_project.get(field_name, {})
 
                 # Create backup version before restore
-                backup_result = self.create_version(
+                backup_result = await self.create_version(
                     project_id=project_id,
                     field_name=field_name,
                     content=current_content,
@@ -211,33 +166,24 @@ class VersioningService:
 
             # Restore the content to project
             update_data = {field_name: content_to_restore, "updated_at": datetime.now().isoformat()}
+            await self.repos.projects.update_project(project_id, update_data)
 
-            restore_result = (
-                self.supabase_client.table("archon_projects")
-                .update(update_data)
-                .eq("id", project_id)
-                .execute()
+            # Create restore version record
+            await self.create_version(
+                project_id=project_id,
+                field_name=field_name,
+                content=content_to_restore,
+                change_summary=f"Restored to version {version_number}",
+                change_type="restore",
+                created_by=restored_by,
             )
 
-            if restore_result.data:
-                # Create restore version record
-                restore_version_result = self.create_version(
-                    project_id=project_id,
-                    field_name=field_name,
-                    content=content_to_restore,
-                    change_summary=f"Restored to version {version_number}",
-                    change_type="restore",
-                    created_by=restored_by,
-                )
-
-                return True, {
-                    "project_id": project_id,
-                    "field_name": field_name,
-                    "restored_version": version_number,
-                    "restored_by": restored_by,
-                }
-            else:
-                return False, {"error": "Failed to restore version"}
+            return True, {
+                "project_id": project_id,
+                "field_name": field_name,
+                "restored_version": version_number,
+                "restored_by": restored_by,
+            }
 
         except Exception as e:
             logger.error(f"Error restoring version: {e}")
