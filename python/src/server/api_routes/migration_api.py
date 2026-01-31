@@ -9,7 +9,10 @@ from fastapi import APIRouter, Header, HTTPException, Response
 from pydantic import BaseModel
 
 from ..config.version import ARCHON_VERSION
+from ..services.migration.postgres_to_surreal import run_migration
+from ..services.migration.surreal_setup import main as setup_surreal_schema
 from ..services.migration_service import migration_service
+from ..services.repositories.surrealdb.client import get_surreal_client
 from ..utils.etag_utils import check_etag, generate_etag
 
 
@@ -51,6 +54,16 @@ class MigrationHistoryResponse(BaseModel):
     migrations: list[MigrationRecord]
     total_count: int
     current_version: str
+
+
+class SurrealMigrationStatusResponse(BaseModel):
+    """SurrealDB migration status response."""
+
+    schema_exists: bool
+    table_counts: dict[str, int]
+    surrealdb_healthy: bool
+    ready_for_migration: bool
+    error: str | None = None
 
 
 # Create router
@@ -168,3 +181,96 @@ async def get_pending_migrations():
     except Exception as e:
         logfire.error(f"Error getting pending migrations: {e}")
         raise HTTPException(status_code=500, detail=f"Failed to get pending migrations: {str(e)}") from e
+
+
+@router.post("/surreal/setup-schema")
+async def setup_surreal_schema_endpoint():
+    """
+    Set up SurrealDB schema (creates tables and indices).
+
+    This is idempotent - can be run multiple times safely.
+    """
+    try:
+        logfire.info("Starting SurrealDB schema setup via API...")
+        await setup_surreal_schema()
+        return {"status": "success", "message": "SurrealDB schema setup complete"}
+
+    except Exception as e:
+        logfire.error(f"Error setting up SurrealDB schema: {e}", exc_info=True)
+        raise HTTPException(
+            status_code=500, detail=f"Failed to set up SurrealDB schema: {str(e)}"
+        ) from e
+
+
+@router.post("/surreal/migrate-data")
+async def migrate_supabase_to_surreal_endpoint():
+    """
+    Migrate all data from Supabase to SurrealDB.
+
+    This migrates:
+    - Sources
+    - Documents with consolidated embeddings
+    - Code examples with consolidated embeddings
+    - Projects and tasks
+    - Settings
+
+    This is idempotent - duplicate records will be skipped.
+    """
+    try:
+        logfire.info("Starting Supabase -> SurrealDB data migration via API...")
+        await run_migration()
+        return {"status": "success", "message": "Data migration complete"}
+
+    except Exception as e:
+        logfire.error(f"Error migrating data to SurrealDB: {e}", exc_info=True)
+        raise HTTPException(
+            status_code=500, detail=f"Failed to migrate data to SurrealDB: {str(e)}"
+        ) from e
+
+
+@router.get("/surreal/status", response_model=SurrealMigrationStatusResponse)
+async def get_surreal_migration_status():
+    """
+    Get current SurrealDB migration status and record counts.
+
+    Returns:
+    - Whether schema exists
+    - Record counts for each table
+    - Health status
+    - Whether ready for data migration
+    """
+    try:
+        client = await get_surreal_client()
+
+        # Check database info
+        db_info = await client.query("INFO FOR DB")
+        schema_exists = bool(db_info)
+
+        # Get table counts
+        tables = ["source", "document", "code_example", "project", "task", "setting"]
+        table_counts = {}
+
+        for table in tables:
+            try:
+                result = await client.query(f"SELECT count() FROM {table} GROUP ALL")
+                count = result[0].get("count", 0) if result else 0
+                table_counts[table] = count
+            except Exception:
+                table_counts[table] = 0
+
+        return SurrealMigrationStatusResponse(
+            schema_exists=schema_exists,
+            table_counts=table_counts,
+            surrealdb_healthy=True,
+            ready_for_migration=schema_exists,
+        )
+
+    except Exception as e:
+        logfire.error(f"Error getting SurrealDB migration status: {e}", exc_info=True)
+        return SurrealMigrationStatusResponse(
+            schema_exists=False,
+            table_counts={},
+            surrealdb_healthy=False,
+            ready_for_migration=False,
+            error=str(e),
+        )

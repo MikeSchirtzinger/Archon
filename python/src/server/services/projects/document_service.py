@@ -6,14 +6,11 @@ that can be shared between MCP tools and FastAPI endpoints.
 """
 
 import uuid
-
-# Removed direct logging import - using unified config
 from datetime import datetime
 from typing import Any
 
-from src.server.utils import get_supabase_client
-
 from ...config.logfire_config import get_logger
+from ..repositories.factory import Repositories, get_repositories
 
 logger = get_logger(__name__)
 
@@ -21,11 +18,18 @@ logger = get_logger(__name__)
 class DocumentService:
     """Service class for document operations within projects"""
 
-    def __init__(self, supabase_client=None):
-        """Initialize with optional supabase client"""
-        self.supabase_client = supabase_client or get_supabase_client()
+    def __init__(self, repos: Repositories | None = None):
+        """Initialize with optional repositories container"""
+        self._repos = repos
 
-    def add_document(
+    @property
+    def repos(self) -> Repositories:
+        """Lazy-load repositories."""
+        if self._repos is None:
+            self._repos = get_repositories()
+        return self._repos
+
+    async def add_document(
         self,
         project_id: str,
         document_type: str,
@@ -42,16 +46,11 @@ class DocumentService:
         """
         try:
             # Get current project
-            project_response = (
-                self.supabase_client.table("archon_projects")
-                .select("docs")
-                .eq("id", project_id)
-                .execute()
-            )
-            if not project_response.data:
+            project = await self.repos.projects.get_project(project_id)
+            if not project:
                 return False, {"error": f"Project with ID {project_id} not found"}
 
-            current_docs = project_response.data[0].get("docs", [])
+            current_docs = project.get("docs", [])
 
             # Create new document entry
             new_doc = {
@@ -70,15 +69,12 @@ class DocumentService:
             # Add to docs array
             updated_docs = current_docs + [new_doc]
 
-            # Update project
-            response = (
-                self.supabase_client.table("archon_projects")
-                .update({"docs": updated_docs})
-                .eq("id", project_id)
-                .execute()
+            # Update project via repository
+            updated_project = await self.repos.projects.update_project(
+                project_id, {"docs": updated_docs}
             )
 
-            if response.data:
+            if updated_project:
                 return True, {
                     "document": {
                         "id": new_doc["id"],
@@ -96,7 +92,7 @@ class DocumentService:
             logger.error(f"Error adding document: {e}")
             return False, {"error": f"Error adding document: {str(e)}"}
 
-    def list_documents(self, project_id: str, include_content: bool = False) -> tuple[bool, dict[str, Any]]:
+    async def list_documents(self, project_id: str, include_content: bool = False) -> tuple[bool, dict[str, Any]]:
         """
         List all documents in a project's docs JSONB field.
 
@@ -109,17 +105,12 @@ class DocumentService:
             Tuple of (success, result_dict)
         """
         try:
-            response = (
-                self.supabase_client.table("archon_projects")
-                .select("docs")
-                .eq("id", project_id)
-                .execute()
-            )
+            project = await self.repos.projects.get_project(project_id)
 
-            if not response.data:
+            if not project:
                 return False, {"error": f"Project with ID {project_id} not found"}
 
-            docs = response.data[0].get("docs", [])
+            docs = project.get("docs", [])
 
             # Format documents for response
             documents = []
@@ -154,7 +145,7 @@ class DocumentService:
             logger.error(f"Error listing documents: {e}")
             return False, {"error": f"Error listing documents: {str(e)}"}
 
-    def get_document(self, project_id: str, doc_id: str) -> tuple[bool, dict[str, Any]]:
+    async def get_document(self, project_id: str, doc_id: str) -> tuple[bool, dict[str, Any]]:
         """
         Get a specific document from a project's docs JSONB field.
 
@@ -162,17 +153,12 @@ class DocumentService:
             Tuple of (success, result_dict)
         """
         try:
-            response = (
-                self.supabase_client.table("archon_projects")
-                .select("docs")
-                .eq("id", project_id)
-                .execute()
-            )
+            project = await self.repos.projects.get_project(project_id)
 
-            if not response.data:
+            if not project:
                 return False, {"error": f"Project with ID {project_id} not found"}
 
-            docs = response.data[0].get("docs", [])
+            docs = project.get("docs", [])
 
             # Find the specific document
             document = None
@@ -192,7 +178,7 @@ class DocumentService:
             logger.error(f"Error getting document: {e}")
             return False, {"error": f"Error getting document: {str(e)}"}
 
-    def update_document(
+    async def update_document(
         self,
         project_id: str,
         doc_id: str,
@@ -206,17 +192,12 @@ class DocumentService:
             Tuple of (success, result_dict)
         """
         try:
-            # Get current project docs
-            project_response = (
-                self.supabase_client.table("archon_projects")
-                .select("docs")
-                .eq("id", project_id)
-                .execute()
-            )
-            if not project_response.data:
+            # Get current project
+            project = await self.repos.projects.get_project(project_id)
+            if not project:
                 return False, {"error": f"Project with ID {project_id} not found"}
 
-            current_docs = project_response.data[0].get("docs", [])
+            current_docs = project.get("docs", [])
 
             # Create version snapshot if requested
             if create_version and current_docs:
@@ -270,15 +251,12 @@ class DocumentService:
                     "error": f"Document with ID {doc_id} not found in project {project_id}"
                 }
 
-            # Update the project
-            response = (
-                self.supabase_client.table("archon_projects")
-                .update({"docs": docs, "updated_at": datetime.now().isoformat()})
-                .eq("id", project_id)
-                .execute()
+            # Update the project via repository
+            updated_project = await self.repos.projects.update_project(
+                project_id, {"docs": docs, "updated_at": datetime.now().isoformat()}
             )
 
-            if response.data:
+            if updated_project:
                 # Find the updated document to return
                 updated_doc = None
                 for doc in docs:
@@ -294,7 +272,7 @@ class DocumentService:
             logger.error(f"Error updating document: {e}")
             return False, {"error": f"Error updating document: {str(e)}"}
 
-    def delete_document(self, project_id: str, doc_id: str) -> tuple[bool, dict[str, Any]]:
+    async def delete_document(self, project_id: str, doc_id: str) -> tuple[bool, dict[str, Any]]:
         """
         Delete a document from a project's docs JSONB field.
 
@@ -302,17 +280,12 @@ class DocumentService:
             Tuple of (success, result_dict)
         """
         try:
-            # Get current project docs
-            project_response = (
-                self.supabase_client.table("archon_projects")
-                .select("docs")
-                .eq("id", project_id)
-                .execute()
-            )
-            if not project_response.data:
+            # Get current project
+            project = await self.repos.projects.get_project(project_id)
+            if not project:
                 return False, {"error": f"Project with ID {project_id} not found"}
 
-            docs = project_response.data[0].get("docs", [])
+            docs = project.get("docs", [])
 
             # Remove the document
             original_length = len(docs)
@@ -323,15 +296,12 @@ class DocumentService:
                     "error": f"Document with ID {doc_id} not found in project {project_id}"
                 }
 
-            # Update the project
-            response = (
-                self.supabase_client.table("archon_projects")
-                .update({"docs": docs, "updated_at": datetime.now().isoformat()})
-                .eq("id", project_id)
-                .execute()
+            # Update the project via repository
+            updated_project = await self.repos.projects.update_project(
+                project_id, {"docs": docs, "updated_at": datetime.now().isoformat()}
             )
 
-            if response.data:
+            if updated_project:
                 return True, {"project_id": project_id, "doc_id": doc_id}
             else:
                 return False, {"error": "Failed to delete document"}

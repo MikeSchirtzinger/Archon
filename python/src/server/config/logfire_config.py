@@ -91,6 +91,27 @@ def setup_logfire(
                 handlers.append(logfire.LogfireLoggingHandler())
                 logging.info(f"✅ Logfire enabled for {service_name}")
 
+                # Instrument PydanticAI (for agent call tracing)
+                try:
+                    logfire.instrument_pydantic_ai()
+                    logging.info("Logfire: PydanticAI instrumentation enabled")
+                except Exception as e:
+                    logging.debug(f"PydanticAI instrumentation skipped: {e}")
+
+                # Instrument SurrealDB (for query tracing)
+                try:
+                    logfire.instrument_surrealdb()
+                    logging.info("Logfire: SurrealDB instrumentation enabled")
+                except Exception as e:
+                    logging.debug(f"SurrealDB instrumentation skipped: {e}")
+
+                # Instrument httpx (for API call tracing)
+                try:
+                    logfire.instrument_httpx()
+                    logging.info("Logfire: httpx instrumentation enabled")
+                except Exception as e:
+                    logging.debug(f"httpx instrumentation skipped: {e}")
+
             except Exception as e:
                 logging.error(f"❌ Failed to configure Logfire: {e}. Using standard logging.")
                 _logfire_enabled = False
@@ -290,6 +311,8 @@ crawl_logger = get_logger("crawl")
 project_logger = get_logger("project")
 storage_logger = get_logger("storage")
 embedding_logger = get_logger("embedding")
+surreal_logger = get_logger("surrealdb")
+repo_logger = get_logger("repository")
 
 
 # Export everything needed
@@ -312,6 +335,8 @@ __all__ = [
     "project_logger",
     "storage_logger",
     "embedding_logger",
+    "surreal_logger",
+    "repo_logger",
     "NoOpSpan",
     "LOGFIRE_AVAILABLE",
 ]

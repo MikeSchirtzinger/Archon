@@ -1,5 +1,8 @@
 """
 Database migration tracking and management service.
+
+NOTE: This service is only applicable for Supabase (SQL migrations).
+For SurrealDB, schema initialization happens via schema.py.
 """
 
 import hashlib
@@ -9,8 +12,9 @@ from typing import Any
 import logfire
 from supabase import Client
 
-from .client_manager import get_supabase_client
+from ..config.config import DatabaseMode, get_config
 from ..config.version import ARCHON_VERSION
+from .client_manager import get_supabase_client
 
 
 class MigrationRecord:
@@ -40,15 +44,30 @@ class PendingMigration:
 
 
 class MigrationService:
-    """Service for managing database migrations."""
+    """Service for managing database migrations (Supabase only)."""
 
     def __init__(self):
         self._supabase: Client | None = None
+        self._config = None
         # Handle both Docker (/app/migration) and local (./migration) environments
         if Path("/app/migration").exists():
             self._migrations_dir = Path("/app/migration")
         else:
             self._migrations_dir = Path("migration")
+
+    @property
+    def config(self):
+        """Lazy-load config to avoid import-time errors."""
+        if self._config is None:
+            self._config = get_config()
+        return self._config
+
+    def _check_database_mode(self) -> bool:
+        """Check if migrations are applicable for current database mode."""
+        if self.config.database_mode != DatabaseMode.SUPABASE:
+            logfire.info(f"Skipping SQL migrations - DATABASE_MODE is {self.config.database_mode}")
+            return False
+        return True
 
     def _get_supabase_client(self) -> Client:
         """Get or create Supabase client."""
@@ -63,6 +82,9 @@ class MigrationService:
         Returns:
             True if table exists, False otherwise
         """
+        if not self._check_database_mode():
+            return False
+
         try:
             supabase = self._get_supabase_client()
 
@@ -103,6 +125,9 @@ class MigrationService:
         Returns:
             List of MigrationRecord objects
         """
+        if not self._check_database_mode():
+            return []
+
         try:
             # Check if table exists first
             if not await self.check_migrations_table_exists():
@@ -195,6 +220,19 @@ class MigrationService:
         Returns:
             Dictionary with pending and applied migrations info
         """
+        if not self._check_database_mode():
+            return {
+                "pending_migrations": [],
+                "applied_migrations": [],
+                "has_pending": False,
+                "bootstrap_required": False,
+                "current_version": ARCHON_VERSION,
+                "pending_count": 0,
+                "applied_count": 0,
+                "database_mode": str(self.config.database_mode),
+                "migrations_applicable": False,
+            }
+
         pending = await self.get_pending_migrations()
         applied = await self.get_applied_migrations()
 

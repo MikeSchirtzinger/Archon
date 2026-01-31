@@ -14,7 +14,6 @@ from ..embeddings.embedding_service import create_embeddings_batch
 
 
 async def add_documents_to_supabase(
-    client,
     urls: list[str],
     chunk_numbers: list[int],
     contents: list[str],
@@ -28,12 +27,11 @@ async def add_documents_to_supabase(
     url_to_page_id: dict[str, str] | None = None,
 ) -> dict[str, int]:
     """
-    Add documents to Supabase with threading optimizations.
+    Add documents with threading optimizations using repository pattern.
 
     This is the simpler sequential version for smaller batches.
 
     Args:
-        client: Supabase client
         urls: List of URLs
         chunk_numbers: List of chunk numbers
         contents: List of document contents
@@ -43,6 +41,10 @@ async def add_documents_to_supabase(
         progress_callback: Optional async callback function for progress reporting
         provider: Optional provider override for embeddings
     """
+    # Get repositories for database operations
+    from ..repositories.factory import get_repositories
+    repos = get_repositories()
+
     with safe_span(
         "add_documents_to_supabase", total_documents=len(contents), batch_size=batch_size
     ) as span:
@@ -101,7 +103,7 @@ async def add_documents_to_supabase(
                             raise
 
                     batch_urls = unique_urls[i : i + delete_batch_size]
-                    client.table("archon_crawled_pages").delete().in_("url", batch_urls).execute()
+                    await repos.documents.delete_documents_by_urls(batch_urls)
                     # Yield control to allow other async operations
                     if i + delete_batch_size < len(unique_urls):
                         await asyncio.sleep(0.05)  # Reduced pause between delete batches
@@ -131,7 +133,7 @@ async def add_documents_to_supabase(
 
                 batch_urls = unique_urls[i : i + fallback_batch_size]
                 try:
-                    client.table("archon_crawled_pages").delete().in_("url", batch_urls).execute()
+                    await repos.documents.delete_documents_by_urls(batch_urls)
                     await asyncio.sleep(0.05)  # Rate limit to prevent overwhelming
                 except Exception as inner_e:
                     search_logger.error(
@@ -143,6 +145,7 @@ async def add_documents_to_supabase(
                 search_logger.error(f"Failed to delete {len(failed_urls)} URLs")
 
         # Check if contextual embeddings are enabled (use credential_service)
+        from ..credential_service import credential_service
 
         try:
             use_contextual_embeddings = await credential_service.get_credential(
@@ -328,14 +331,14 @@ async def add_documents_to_supabase(
             # Use only successful embeddings
             batch_embeddings = result.embeddings
             successful_texts = result.texts_processed
-            
+
             # Get model information for tracking
-            from ..llm_provider_service import get_embedding_model
             from ..credential_service import credential_service
-            
+            from ..llm_provider_service import get_embedding_model
+
             # Get embedding model name
             embedding_model_name = await get_embedding_model(provider=provider)
-            
+
             # Get LLM chat model (used for contextual embeddings if enabled)
             llm_chat_model = None
             if use_contextual_embeddings:
@@ -383,33 +386,20 @@ async def add_documents_to_supabase(
                     )
                     continue
 
-                # Determine the correct embedding column based on dimension
+                # Get embedding dimension
                 embedding_dim = len(embedding) if isinstance(embedding, list) else len(embedding.tolist())
-                embedding_column = None
-                
-                if embedding_dim == 768:
-                    embedding_column = "embedding_768"
-                elif embedding_dim == 1024:
-                    embedding_column = "embedding_1024"
-                elif embedding_dim == 1536:
-                    embedding_column = "embedding_1536"
-                elif embedding_dim == 3072:
-                    embedding_column = "embedding_3072"
-                else:
-                    # Default to closest supported dimension
-                    search_logger.warning(f"Unsupported embedding dimension {embedding_dim}, using embedding_1536")
-                    embedding_column = "embedding_1536"
-                
+
                 # Get page_id for this URL if available
                 page_id = url_to_page_id.get(batch_urls[j]) if url_to_page_id else None
 
+                # Repository will handle embedding column mapping based on dimension
                 data = {
                     "url": batch_urls[j],
                     "chunk_number": batch_chunk_numbers[j],
                     "content": text,  # Use the successful text
                     "metadata": {"chunk_size": len(text), **batch_metadatas[j]},
                     "source_id": source_id,
-                    embedding_column: embedding,  # Use the successful embedding with correct column
+                    "embedding": embedding,  # Repository will map to correct column
                     "llm_chat_model": llm_chat_model,  # Add LLM model tracking
                     "embedding_model": embedding_model_name,  # Add embedding model tracking
                     "embedding_dimension": embedding_dim,  # Add dimension tracking
@@ -439,7 +429,7 @@ async def add_documents_to_supabase(
                         raise
 
                 try:
-                    client.table("archon_crawled_pages").insert(batch_data).execute()
+                    await repos.documents.store_documents(batch_data)
                     total_chunks_stored += len(batch_data)
 
                     # Increment completed batches and report simple progress
@@ -497,7 +487,7 @@ async def add_documents_to_supabase(
                                     raise
 
                             try:
-                                client.table("archon_crawled_pages").insert(record).execute()
+                                await repos.documents.store_documents([record])
                                 successful_inserts += 1
                                 total_chunks_stored += 1
                             except Exception as individual_error:

@@ -1,0 +1,126 @@
+# Archon-Surreal Docker Stack
+# Runs Archon with SurrealDB backend on offset ports (9xxx) to avoid conflicts with Supabase stack
+services:
+  surrealdb:
+    image: surrealdb/surrealdb:v2.2
+    container_name: archon-surrealdb
+    command: start --user root --pass root file:/data/database.db
+    ports:
+      - "9000:8000"
+    volumes:
+      - surreal-data:/data
+    healthcheck:
+      test: ["CMD", "surreal", "isready", "--conn", "http://localhost:8000"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - archon-surreal
+
+  archon-migration:
+    build:
+      context: ./python
+      dockerfile: Dockerfile.migration
+    container_name: archon-surreal-migration
+    environment:
+      - SURREALDB_URL=ws://surrealdb:8000/rpc
+      - SURREALDB_NAMESPACE=archon
+      - SURREALDB_DATABASE=knowledge
+      - SURREALDB_USER=root
+      - SURREALDB_PASSWORD=root
+    depends_on:
+      surrealdb:
+        condition: service_healthy
+    command: ["python", "-m", "src.server.services.migration.surreal_setup"]
+    networks:
+      - archon-surreal
+
+  archon-server:
+    build:
+      context: ./python
+      dockerfile: Dockerfile.server
+    container_name: archon-surreal-server
+    ports:
+      - "9181:9181"
+    environment:
+      - DATABASE_MODE=surrealdb
+      - SURREALDB_URL=ws://surrealdb:8000/rpc
+      - SURREALDB_NAMESPACE=archon
+      - SURREALDB_DATABASE=knowledge
+      - SURREALDB_USER=root
+      - SURREALDB_PASSWORD=root
+      - ARCHON_SERVER_PORT=9181
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+      - LOGFIRE_TOKEN=${LOGFIRE_TOKEN:-}
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
+    depends_on:
+      surrealdb:
+        condition: service_healthy
+      archon-migration:
+        condition: service_completed_successfully
+    networks:
+      - archon-surreal
+
+  archon-mcp:
+    build:
+      context: ./python
+      dockerfile: Dockerfile.mcp
+    container_name: archon-surreal-mcp
+    ports:
+      - "9051:9051"
+    environment:
+      - DATABASE_MODE=surrealdb
+      - SURREALDB_URL=ws://surrealdb:8000/rpc
+      - SURREALDB_NAMESPACE=archon
+      - SURREALDB_DATABASE=knowledge
+      - SURREALDB_USER=root
+      - SURREALDB_PASSWORD=root
+      - ARCHON_MCP_PORT=9051
+      - API_SERVICE_URL=http://archon-server:9181
+      - AGENTS_SERVICE_URL=http://archon-agents:9052
+    depends_on:
+      - archon-server
+    networks:
+      - archon-surreal
+
+  archon-agents:
+    build:
+      context: ./python
+      dockerfile: Dockerfile.agents
+    container_name: archon-surreal-agents
+    ports:
+      - "9052:9052"
+    environment:
+      - DATABASE_MODE=surrealdb
+      - SURREALDB_URL=ws://surrealdb:8000/rpc
+      - SURREALDB_NAMESPACE=archon
+      - SURREALDB_DATABASE=knowledge
+      - SURREALDB_USER=root
+      - SURREALDB_PASSWORD=root
+      - ARCHON_AGENTS_PORT=9052
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+    depends_on:
+      surrealdb:
+        condition: service_healthy
+    networks:
+      - archon-surreal
+
+  archon-frontend:
+    build: ./archon-ui-main
+    container_name: archon-surreal-ui
+    ports:
+      - "9737:5173"
+    environment:
+      - VITE_API_URL=http://localhost:9181
+    depends_on:
+      - archon-server
+    networks:
+      - archon-surreal
+
+volumes:
+  surreal-data:
+
+networks:
+  archon-surreal:
+    driver: bridge

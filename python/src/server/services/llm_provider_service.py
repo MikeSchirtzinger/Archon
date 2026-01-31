@@ -23,7 +23,7 @@ def _is_valid_provider(provider: str) -> bool:
     """Basic provider validation."""
     if not provider or not isinstance(provider, str):
         return False
-    return provider.lower() in {"openai", "ollama", "google", "openrouter", "anthropic", "grok"}
+    return provider.lower() in {"openai", "ollama", "google", "openrouter", "anthropic", "grok", "gateway"}
 
 
 def _sanitize_for_log(text: str) -> str:
@@ -496,6 +496,23 @@ async def get_llm_client(
             )
             logger.info("Grok client created successfully")
 
+        elif provider_name == "gateway":
+            if not api_key:
+                raise ValueError("PydanticAI Gateway API key not found - set PYDANTIC_GATEWAY_API_KEY in Settings")
+
+            # Gateway uses OpenAI SDK with custom base URL
+            gateway_url = base_url or "https://gateway.pydantic.dev"
+
+            # Ensure base URL doesn't already have /v1 suffix
+            if gateway_url.endswith("/v1"):
+                gateway_url = gateway_url[:-3]
+
+            client = openai.AsyncOpenAI(
+                api_key=api_key,
+                base_url=f"{gateway_url}/v1",
+            )
+            logger.info(f"PydanticAI Gateway client created successfully with base URL: {gateway_url}/v1")
+
         else:
             raise ValueError(f"Unsupported LLM provider: {provider_name}")
 
@@ -665,6 +682,10 @@ async def get_embedding_model(provider: str | None = None) -> str:
             # Grok supports OpenAI and Google embedding models through their API
             # Default to OpenAI's latest for compatibility
             return "text-embedding-3-small"
+        elif provider_name == "gateway":
+            # Gateway supports models from multiple providers using format: gateway/provider:model
+            # Default to OpenAI embedding model through gateway
+            return "gateway/openai:text-embedding-3-small"
         else:
             # Fallback to OpenAI's model
             return "text-embedding-3-small"
@@ -740,7 +761,7 @@ def is_valid_embedding_model_for_provider(model: str, provider: str) -> bool:
         return is_openai_embedding_model(model)
     elif provider_lower == "google":
         return is_google_embedding_model(model)
-    elif provider_lower in ["openrouter", "anthropic", "grok"]:
+    elif provider_lower in ["openrouter", "anthropic", "grok", "gateway"]:
         # These providers support both OpenAI and Google models
         return is_openai_embedding_model(model) or is_google_embedding_model(model)
     elif provider_lower == "ollama":
@@ -786,7 +807,7 @@ def get_supported_embedding_models(provider: str) -> list[str]:
         return openai_models
     elif provider_lower == "google":
         return google_models
-    elif provider_lower in ["openrouter", "anthropic", "grok"]:
+    elif provider_lower in ["openrouter", "anthropic", "grok", "gateway"]:
         # These providers support both OpenAI and Google models
         return openai_models + google_models
     elif provider_lower == "ollama":

@@ -7,9 +7,8 @@ This is the core semantic search functionality.
 
 from typing import Any
 
-from supabase import Client
-
 from ...config.logfire_config import get_logger, safe_span
+from ..repositories.factory import Repositories, get_repositories
 
 logger = get_logger(__name__)
 
@@ -20,9 +19,16 @@ SIMILARITY_THRESHOLD = 0.05
 class BaseSearchStrategy:
     """Base strategy implementing fundamental vector similarity search"""
 
-    def __init__(self, supabase_client: Client):
-        """Initialize with database client"""
-        self.supabase_client = supabase_client
+    def __init__(self, repos: Repositories | None = None):
+        """Initialize with repositories container"""
+        self._repos = repos
+
+    @property
+    def repos(self) -> Repositories:
+        """Lazy-load repositories."""
+        if self._repos is None:
+            self._repos = get_repositories()
+        return self._repos
 
     async def vector_search(
         self,
@@ -47,34 +53,46 @@ class BaseSearchStrategy:
         """
         with safe_span("base_vector_search", table=table_rpc, match_count=match_count) as span:
             try:
-                # Build RPC parameters
-                rpc_params = {"query_embedding": query_embedding, "match_count": match_count}
+                # Determine which repository method to use based on table_rpc
+                is_code_search = table_rpc == "match_archon_code_examples"
 
-                # Add filter parameters
+                # Extract source filter if present
+                source_filter = None
+                metadata_filter = None
+
                 if filter_metadata:
                     if "source" in filter_metadata:
-                        rpc_params["source_filter"] = filter_metadata["source"]
-                        rpc_params["filter"] = {}
+                        source_filter = filter_metadata["source"]
                     else:
-                        rpc_params["filter"] = filter_metadata
-                else:
-                    rpc_params["filter"] = {}
+                        metadata_filter = filter_metadata
 
-                # Execute search
-                response = self.supabase_client.rpc(table_rpc, rpc_params).execute()
+                # Execute search using repository
+                if is_code_search:
+                    results = await self.repos.vector_search.search_code_examples(
+                        query_embedding=query_embedding,
+                        match_count=match_count,
+                        filter_metadata=metadata_filter,
+                        source_filter=source_filter,
+                    )
+                else:
+                    results = await self.repos.vector_search.search_documents(
+                        query_embedding=query_embedding,
+                        match_count=match_count,
+                        filter_metadata=metadata_filter,
+                        source_filter=source_filter,
+                    )
 
                 # Filter by similarity threshold
                 filtered_results = []
-                if response.data:
-                    for result in response.data:
-                        similarity = float(result.get("similarity", 0.0))
-                        if similarity >= SIMILARITY_THRESHOLD:
-                            filtered_results.append(result)
+                for result in results:
+                    similarity = float(result.get("similarity", 0.0))
+                    if similarity >= SIMILARITY_THRESHOLD:
+                        filtered_results.append(result)
 
                 span.set_attribute("results_found", len(filtered_results))
                 span.set_attribute(
                     "results_filtered",
-                    len(response.data) - len(filtered_results) if response.data else 0,
+                    len(results) - len(filtered_results),
                 )
 
                 return filtered_results

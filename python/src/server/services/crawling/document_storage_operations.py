@@ -10,6 +10,7 @@ from collections.abc import Callable
 from typing import Any
 
 from ...config.logfire_config import get_logger, safe_logfire_error, safe_logfire_info
+from ..repositories.factory import get_repositories
 from ..source_management_service import extract_source_summary, update_source_info
 from ..storage.document_storage_service import add_documents_to_supabase
 from ..storage.storage_services import DocumentStorageService
@@ -23,16 +24,14 @@ class DocumentStorageOperations:
     Handles document storage operations for crawled content.
     """
 
-    def __init__(self, supabase_client):
-        """
-        Initialize document storage operations.
+    def __init__(self):
+        """Initialize document storage operations."""
+        self.doc_storage_service = DocumentStorageService()
+        self.code_extraction_service = CodeExtractionService()
 
-        Args:
-            supabase_client: The Supabase client for database operations
-        """
-        self.supabase_client = supabase_client
-        self.doc_storage_service = DocumentStorageService(supabase_client)
-        self.code_extraction_service = CodeExtractionService(supabase_client)
+    @property
+    def repos(self):
+        return get_repositories()
 
     async def process_and_store_documents(
         self,
@@ -166,7 +165,7 @@ class DocumentStorageOperations:
 
         # Store pages AFTER source is created but BEFORE chunks (FK constraint requirement)
         from .page_storage_operations import PageStorageOperations
-        page_storage_ops = PageStorageOperations(self.supabase_client)
+        page_storage_ops = PageStorageOperations()
 
         # Check if this is an llms-full.txt file
         is_llms_full = crawl_type == "llms-txt" or (
@@ -261,8 +260,8 @@ class DocumentStorageOperations:
         )
 
         # Call add_documents_to_supabase with the correct parameters
+        # Note: add_documents_to_supabase will get its own repos internally - storage layer is handled by other engineer
         storage_stats = await add_documents_to_supabase(
-            client=self.supabase_client,
             urls=all_urls,  # Now has entry per chunk
             chunk_numbers=all_chunk_numbers,  # Proper chunk numbers (0, 1, 2, etc)
             contents=all_contents,  # Individual chunks
@@ -400,7 +399,7 @@ class DocumentStorageOperations:
                     if source_display_name:
                         fallback_data["source_display_name"] = source_display_name
 
-                    self.supabase_client.table("archon_sources").upsert(fallback_data).execute()
+                    await self.repos.sources.create_source(fallback_data)
                     safe_logfire_info(f"Fallback source creation succeeded for '{source_id}'")
                 except Exception as fallback_error:
                     logger.error(f"Both source creation attempts failed for '{source_id}'", exc_info=True)
@@ -415,13 +414,8 @@ class DocumentStorageOperations:
         if unique_source_ids:
             for source_id in unique_source_ids:
                 try:
-                    source_check = (
-                        self.supabase_client.table("archon_sources")
-                        .select("source_id")
-                        .eq("source_id", source_id)
-                        .execute()
-                    )
-                    if not source_check.data:
+                    source = await self.repos.sources.get_source(source_id)
+                    if not source:
                         raise Exception(
                             f"Source record verification failed - '{source_id}' does not exist in sources table"
                         )

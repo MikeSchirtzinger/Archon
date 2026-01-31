@@ -5,9 +5,29 @@ Environment configuration management for the MCP server.
 import ipaddress
 import os
 from dataclasses import dataclass
+from enum import Enum
 from urllib.parse import urlparse
 
 from jose import jwt
+
+
+class DatabaseMode(str, Enum):
+    """Controls which database backend to use."""
+
+    SUPABASE = "supabase"
+    SURREALDB = "surrealdb"
+    HYBRID = "hybrid"
+
+
+@dataclass
+class SurrealDBConfig:
+    """Configuration for SurrealDB connection."""
+
+    url: str = "ws://localhost:8000/rpc"
+    namespace: str = "archon"
+    database: str = "knowledge"
+    username: str = "root"
+    password: str = "root"
 
 
 class ConfigurationError(Exception):
@@ -20,9 +40,11 @@ class ConfigurationError(Exception):
 class EnvironmentConfig:
     """Configuration loaded from environment variables."""
 
-    supabase_url: str
-    supabase_service_key: str
-    port: int  # Required - no default
+    database_mode: DatabaseMode = DatabaseMode.SUPABASE
+    supabase_url: str | None = None
+    supabase_service_key: str | None = None
+    surrealdb: SurrealDBConfig | None = None
+    port: int = 8181
     openai_api_key: str | None = None
     host: str = "0.0.0.0"
     transport: str = "sse"
@@ -170,53 +192,94 @@ def load_environment_config() -> EnvironmentConfig:
     # OpenAI API key is optional at startup - can be set via API
     openai_api_key = os.getenv("OPENAI_API_KEY")
 
-    # Required environment variables for database access
+    # Determine database mode from DATABASE_MODE env var
+    mode_str = os.getenv("DATABASE_MODE", "").lower().strip()
+
+    if mode_str == "surrealdb":
+        database_mode = DatabaseMode.SURREALDB
+    elif mode_str == "hybrid":
+        database_mode = DatabaseMode.HYBRID
+    elif mode_str == "supabase":
+        database_mode = DatabaseMode.SUPABASE
+    elif mode_str == "":
+        # Auto-detect based on which credentials are configured
+        has_supabase = bool(os.getenv("SUPABASE_URL") and os.getenv("SUPABASE_SERVICE_KEY"))
+        has_surreal = bool(os.getenv("SURREALDB_URL"))
+
+        if has_supabase and has_surreal:
+            database_mode = DatabaseMode.HYBRID
+        elif has_surreal and not has_supabase:
+            database_mode = DatabaseMode.SURREALDB
+        else:
+            database_mode = DatabaseMode.SUPABASE
+    else:
+        raise ConfigurationError(
+            f"Invalid DATABASE_MODE: '{mode_str}'. Must be one of: supabase, surrealdb, hybrid"
+        )
+
+    # Supabase credentials - required for supabase and hybrid modes
     supabase_url = os.getenv("SUPABASE_URL")
-    if not supabase_url:
-        raise ConfigurationError("SUPABASE_URL environment variable is required")
-
     supabase_service_key = os.getenv("SUPABASE_SERVICE_KEY")
-    if not supabase_service_key:
-        raise ConfigurationError("SUPABASE_SERVICE_KEY environment variable is required")
 
-    # Validate required fields
-    if openai_api_key:
-        validate_openai_api_key(openai_api_key)
-    validate_supabase_url(supabase_url)
+    if database_mode in (DatabaseMode.SUPABASE, DatabaseMode.HYBRID):
+        if not supabase_url:
+            raise ConfigurationError("SUPABASE_URL environment variable is required for supabase/hybrid mode")
 
-    # Validate Supabase key type
-    is_valid_key, key_message = validate_supabase_key(supabase_service_key)
-    if not is_valid_key:
-        if key_message == "ANON_KEY_DETECTED":
-            raise ConfigurationError(
-                "CRITICAL: You are using a Supabase ANON key instead of a SERVICE key.\n\n"
-                "The ANON key is a public key with read-only permissions that cannot write to the database.\n"
-                "This will cause all database operations to fail with 'permission denied' errors.\n\n"
-                "To fix this:\n"
-                "1. Go to your Supabase project dashboard\n"
-                "2. Navigate to Settings > API keys\n"
-                "3. Find the 'service_role' key (NOT the 'anon' key)\n"
-                "4. Update your SUPABASE_SERVICE_KEY environment variable\n\n"
-                "Key characteristics:\n"
-                "- ANON key: Starts with 'eyJ...' and has role='anon' (public, read-only)\n"
-                "- SERVICE key: Starts with 'eyJ...' and has role='service_role' (private, full access)\n\n"
-                "Current key role detected: anon"
-            )
-        elif key_message.startswith("UNKNOWN_KEY_TYPE:"):
-            role = key_message.split(":", 1)[1]
-            raise ConfigurationError(
-                f"CRITICAL: Unknown Supabase key role '{role}'.\n\n"
-                f"Expected 'service_role' but found '{role}'.\n"
-                f"This key type is not supported and will likely cause failures.\n\n"
-                f"Please use a valid service_role key from your Supabase dashboard."
-            )
-        # For UNABLE_TO_VALIDATE, we continue silently
+        if not supabase_service_key:
+            raise ConfigurationError("SUPABASE_SERVICE_KEY environment variable is required for supabase/hybrid mode")
+
+        # Validate required fields
+        if openai_api_key:
+            validate_openai_api_key(openai_api_key)
+        validate_supabase_url(supabase_url)
+
+        # Validate Supabase key type
+        is_valid_key, key_message = validate_supabase_key(supabase_service_key)
+        if not is_valid_key:
+            if key_message == "ANON_KEY_DETECTED":
+                raise ConfigurationError(
+                    "CRITICAL: You are using a Supabase ANON key instead of a SERVICE key.\n\n"
+                    "The ANON key is a public key with read-only permissions that cannot write to the database.\n"
+                    "This will cause all database operations to fail with 'permission denied' errors.\n\n"
+                    "To fix this:\n"
+                    "1. Go to your Supabase project dashboard\n"
+                    "2. Navigate to Settings > API keys\n"
+                    "3. Find the 'service_role' key (NOT the 'anon' key)\n"
+                    "4. Update your SUPABASE_SERVICE_KEY environment variable\n\n"
+                    "Key characteristics:\n"
+                    "- ANON key: Starts with 'eyJ...' and has role='anon' (public, read-only)\n"
+                    "- SERVICE key: Starts with 'eyJ...' and has role='service_role' (private, full access)\n\n"
+                    "Current key role detected: anon"
+                )
+            elif key_message.startswith("UNKNOWN_KEY_TYPE:"):
+                role = key_message.split(":", 1)[1]
+                raise ConfigurationError(
+                    f"CRITICAL: Unknown Supabase key role '{role}'.\n\n"
+                    f"Expected 'service_role' but found '{role}'.\n"
+                    f"This key type is not supported and will likely cause failures.\n\n"
+                    f"Please use a valid service_role key from your Supabase dashboard."
+                )
+            # For UNABLE_TO_VALIDATE, we continue silently
+
+    # Load SurrealDB config if needed
+    surrealdb_config = None
+    if database_mode in (DatabaseMode.SURREALDB, DatabaseMode.HYBRID):
+        surreal_url = os.getenv("SURREALDB_URL")
+        if not surreal_url:
+            raise ConfigurationError("SURREALDB_URL environment variable is required for surrealdb/hybrid mode")
+
+        surrealdb_config = SurrealDBConfig(
+            url=surreal_url,
+            namespace=os.getenv("SURREALDB_NAMESPACE", "archon"),
+            database=os.getenv("SURREALDB_DATABASE", "knowledge"),
+            username=os.getenv("SURREALDB_USER", "root"),
+            password=os.getenv("SURREALDB_PASSWORD", "root"),
+        )
 
     # Optional environment variables with defaults
     host = os.getenv("HOST", "0.0.0.0")
     port_str = os.getenv("PORT")
     if not port_str:
-        # This appears to be for MCP configuration based on default 8051
         port_str = os.getenv("ARCHON_MCP_PORT")
         if not port_str:
             raise ConfigurationError(
@@ -233,9 +296,11 @@ def load_environment_config() -> EnvironmentConfig:
         raise ConfigurationError(f"PORT must be a valid integer, got: {port_str}") from e
 
     return EnvironmentConfig(
+        database_mode=database_mode,
         openai_api_key=openai_api_key,
         supabase_url=supabase_url,
         supabase_service_key=supabase_service_key,
+        surrealdb=surrealdb_config,
         host=host,
         port=port,
         transport=transport,

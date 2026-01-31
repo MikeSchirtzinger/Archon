@@ -1,0 +1,17 @@
+FROM python:3.12-slim
+
+WORKDIR /app
+
+# Install uv
+COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
+
+# Copy dependency files
+COPY pyproject.toml uv.lock ./
+
+# Install server dependencies (includes surrealdb)
+RUN uv sync --group server --no-dev
+
+# Copy source code
+COPY src/ ./src/
+
+CMD ["python", "-m", "src.server.services.migration.surreal_setup"]

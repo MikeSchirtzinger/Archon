@@ -64,6 +64,8 @@ server = [
     "tldextract>=5.0.0",
     # Logging
     "logfire>=0.30.0",
+    # SurrealDB
+    "surrealdb>=0.3.0",
     # Testing (needed for UI-triggered tests)
     "pytest>=8.0.0",
     "pytest-asyncio>=0.21.0",
@@ -86,6 +88,7 @@ mcp = [
     "supabase==2.15.1",
     "logfire>=0.30.0",
     "fastapi>=0.104.0",
+    "surrealdb>=0.3.0",
 ]
 
 # Agents container dependencies (ML/reranking service)
@@ -140,6 +143,8 @@ all = [
     # Agents specific
     "pydantic-ai>=0.0.13",
     "structlog>=23.1.0",
+    # SurrealDB
+    "surrealdb>=0.3.0",
     # Agent Work Orders specific
     "sse-starlette>=2.3.3",
     # Shared utilities
